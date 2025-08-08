@@ -85,5 +85,21 @@ private:
     virtual srs_error_t do_serve_http(ISrsHttpResponseWriter* w, ISrsHttpMessage* r, SrsJsonObject* res);
 };
 
+// Request a single RTP packet by unified sequence number, without establishing RTC session.
+// URL example:
+//   http://<host>/rtc/v1/repair/?app=live&stream=xytest&seq=12345&kind=video&ssrc=optional
+class SrsGoApiRtcRepair : public ISrsHttpHandler
+{
+private:
+    SrsRtcServer* server_;
+public:
+    SrsGoApiRtcRepair(SrsRtcServer* server);
+    virtual ~SrsGoApiRtcRepair();
+public:
+    virtual srs_error_t serve_http(ISrsHttpResponseWriter* w, ISrsHttpMessage* r);
+private:
+    virtual srs_error_t do_serve_http(ISrsHttpResponseWriter* w, ISrsHttpMessage* r);
+};
+
 #endif
 

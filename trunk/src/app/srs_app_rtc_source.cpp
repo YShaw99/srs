@@ -747,6 +747,14 @@ srs_error_t SrsRtcSource::on_rtp(SrsRtpPacket* pkt)
 {
     srs_error_t err = srs_success;
 
+    // Initialize unified seq/ts baseline for this publisher SSRC if not set yet.
+    if (true) {
+        uint32_t ssrc = pkt->header.get_ssrc();
+        if (unified_bases_.find(ssrc) == unified_bases_.end()) {
+            unified_bases_[ssrc] = std::make_pair(pkt->header.get_sequence(), pkt->header.get_timestamp());
+        }
+    }
+
     // If circuit-breaker is dying, drop packet.
     if (_srs_circuit_breaker->hybrid_dying_water_level()) {
         _srs_pps_aloss2->sugar += (int64_t)consumers.size();
@@ -3339,6 +3347,7 @@ SrsRtcSendTrack::SrsRtcSendTrack(SrsRtcConnection* session, SrsRtcTrackDescripti
     session_ = session;
     track_desc_ = track_desc->copy();
     nack_no_copy_ = false;
+    use_unified_seq_ts_ = false;
 
     // Make a different start of sequence number, for debugging.
     jitter_ts_ = new SrsRtcTsJitter(track_desc_->type_ == "audio" ? 10000 : 20000);
@@ -3412,13 +3421,41 @@ std::string SrsRtcSendTrack::get_track_id()
 
 void SrsRtcSendTrack::rebuild_packet(SrsRtpPacket* pkt)
 {
-    // Rebuild the sequence number.
+    // Original publisher sequence/timestamp.
     int16_t seq = pkt->header.get_sequence();
-    pkt->header.set_sequence(jitter_seq_->correct(seq));
-
-    // Rebuild the timestamp.
     uint32_t ts = pkt->header.get_timestamp();
-    pkt->header.set_timestamp(jitter_ts_->correct(ts));
+
+    uint16_t new_seq = 0;
+    uint32_t new_ts = 0;
+
+    if (use_unified_seq_ts_ && source_ && publish_ssrc_) {
+        std::map<uint32_t, std::pair<uint16_t, uint32_t> >::iterator it = source_->unified_bases_.find(publish_ssrc_);
+        if (it != source_->unified_bases_.end()) {
+            // Compute delta from publisher's first packet (wrap-aware), then map to a fixed global base.
+            uint16_t publisher_first_seq = it->second.first;
+            uint32_t publisher_first_ts = it->second.second;
+
+            int16_t dseq = srs_rtp_seq_distance((uint16_t)seq, publisher_first_seq);
+            int32_t dts = srs_rtp_ts_distance(ts, publisher_first_ts);
+
+            uint16_t global_base_seq = (track_desc_->type_ == "audio") ? (uint16_t)100 : (uint16_t)200;
+            uint32_t global_base_ts = (track_desc_->type_ == "audio") ? (uint32_t)10000 : (uint32_t)20000;
+
+            new_seq = (uint16_t)(global_base_seq + dseq);
+            new_ts = (uint32_t)(global_base_ts + dts);
+        } else {
+            // Fallback to jitter if base not ready.
+            new_seq = jitter_seq_->correct(seq);
+            new_ts = jitter_ts_->correct(ts);
+        }
+    } else {
+        // Default behavior: per-player jitter remap to make monotonic.
+        new_seq = jitter_seq_->correct(seq);
+        new_ts = jitter_ts_->correct(ts);
+    }
+
+    pkt->header.set_sequence(new_seq);
+    pkt->header.set_timestamp(new_ts);
 
     srs_info("RTC: Correct %s seq=%u/%u, ts=%u/%u", track_desc_->type_.c_str(), seq, pkt->header.get_sequence(), ts, pkt->header.get_timestamp());
 }

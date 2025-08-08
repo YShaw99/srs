@@ -470,6 +470,8 @@ private:
     SrsErrorPithyPrint* pli_epp;
 private:
     bool nack_enabled_;
+    // Whether this connection's players should use unified seq/timestamp mapping.
+    bool unified_seq_ts_enabled_;
 public:
     SrsRtcConnection(SrsRtcServer* s, const SrsContextId& cid);
     virtual ~SrsRtcConnection();
@@ -504,6 +506,10 @@ public:
 public:
     srs_error_t add_publisher(SrsRtcUserConfig* ruc, SrsSdp& local_sdp);
     srs_error_t add_player(SrsRtcUserConfig* ruc, SrsSdp& local_sdp);
+public:
+    bool unified_seq_ts_enabled() { return unified_seq_ts_enabled_; }
+    // The stream key of this session, for example vhost/app/stream.
+    std::string stream_key();
 public:
     // Before initialize, user must set the local SDP, which is used to inititlize DTLS.
     srs_error_t initialize(SrsRequest* r, bool dtls, bool srtp, std::string username);

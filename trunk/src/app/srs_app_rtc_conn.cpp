@@ -494,11 +494,15 @@ srs_error_t SrsRtcPlayStream::initialize(SrsRequest* req, std::map<uint32_t, Srs
 
         if (desc->type_ == "audio") {
             SrsRtcAudioSendTrack* track = new SrsRtcAudioSendTrack(session_, desc);
+            track->set_publisher_ssrc(ssrc);
+            track->set_source(source_.get());
             audio_tracks_.insert(make_pair(ssrc, track));
         }
 
         if (desc->type_ == "video") {
             SrsRtcVideoSendTrack* track = new SrsRtcVideoSendTrack(session_, desc);
+            track->set_publisher_ssrc(ssrc);
+            track->set_source(source_.get());
             video_tracks_.insert(make_pair(ssrc, track));
         }
     }
@@ -512,11 +516,15 @@ srs_error_t SrsRtcPlayStream::initialize(SrsRequest* req, std::map<uint32_t, Srs
     for (map<uint32_t, SrsRtcAudioSendTrack*>::iterator it = audio_tracks_.begin(); it != audio_tracks_.end(); ++it) {
         SrsRtcAudioSendTrack* track = it->second;
         track->set_nack_no_copy(nack_no_copy_);
+        // Apply unified seq/ts mapping if enabled on this connection.
+        track->set_unified_mapping(session_->unified_seq_ts_enabled());
     }
 
     for (map<uint32_t, SrsRtcVideoSendTrack*>::iterator it = video_tracks_.begin(); it != video_tracks_.end(); ++it) {
         SrsRtcVideoSendTrack* track = it->second;
         track->set_nack_no_copy(nack_no_copy_);
+        // Apply unified seq/ts mapping if enabled on this connection.
+        track->set_unified_mapping(session_->unified_seq_ts_enabled());
     }
 
     return err;
@@ -1798,6 +1806,7 @@ SrsRtcConnection::SrsRtcConnection(SrsRtcServer* s, const SrsContextId& cid)
     pli_epp = new SrsErrorPithyPrint();
 
     nack_enabled_ = false;
+    unified_seq_ts_enabled_ = false;
     timer_nack_ = new SrsRtcConnectionNackTimer(this);
 
     _srs_rtc_manager->subscribe(this);
@@ -1899,6 +1908,11 @@ string SrsRtcConnection::token()
     return token_;
 }
 
+string SrsRtcConnection::stream_key()
+{
+    return req_ ? req_->get_stream_url() : string();
+}
+
 ISrsKbpsDelta* SrsRtcConnection::delta()
 {
     return networks_->delta();
@@ -1976,6 +1990,8 @@ srs_error_t SrsRtcConnection::add_player(SrsRtcUserConfig* ruc, SrsSdp& local_sd
     srs_error_t err = srs_success;
 
     SrsRequest* req = ruc->req_;
+    // Enable unified seq/ts if requested via API.
+    unified_seq_ts_enabled_ = ruc->unified_seq_ts_;
 
     std::map<uint32_t, SrsRtcTrackDescription*> play_sub_relations;
     if ((err = negotiate_play_capability(ruc, play_sub_relations)) != srs_success) {
@@ -2032,9 +2048,9 @@ srs_error_t SrsRtcConnection::initialize(SrsRequest* r, bool dtls, bool srtp, st
 
     nack_enabled_ = _srs_config->get_rtc_nack_enabled(req_->vhost);
 
-    srs_trace("RTC init session, user=%s, url=%s, encrypt=%u/%u, DTLS(role=%s, version=%s), timeout=%dms, nack=%d",
+    srs_trace("RTC init session, user=%s, url=%s, encrypt=%u/%u, DTLS(role=%s, version=%s), timeout=%dms, nack=%d, unify=%d",
         username.c_str(), r->get_stream_url().c_str(), dtls, srtp, cfg->dtls_role.c_str(), cfg->dtls_version.c_str(),
-        srsu2msi(session_timeout), nack_enabled_);
+        srsu2msi(session_timeout), nack_enabled_, unified_seq_ts_enabled_);
 
     return err;
 }

@@ -1,3 +1,4 @@
+// Implemented after includes, see bottom of file.
 //
 // Copyright (c) 2013-2025 The SRS Authors
 //
@@ -189,6 +190,98 @@ srs_error_t SrsGoApiRtcPlay::do_serve_http(ISrsHttpResponseWriter* w, ISrsHttpMe
     return err;
 }
 
+srs_error_t SrsGoApiRtcRepair::serve_http(ISrsHttpResponseWriter* w, ISrsHttpMessage* r)
+{
+    srs_error_t err = srs_success;
+
+    // Parse query parameters: app, stream, seq, kind (optional), ssrc (optional)
+    std::string app = r->query_get("app");
+    std::string stream = r->query_get("stream");
+    std::string seqv = r->query_get("seq");
+    std::string kind = r->query_get("kind"); // audio|video|empty
+    std::string ssrcv = r->query_get("ssrc");
+
+    if (app.empty()) app = "live";
+    if (stream.empty()) stream = "livestream";
+    if (seqv.empty()) {
+        return srs_error_new(ERROR_RTC_INVALID_PARAMS, "missing seq");
+    }
+
+    uint16_t unified_seq = (uint16_t)::strtoul(seqv.c_str(), NULL, 10);
+    uint32_t ssrc = (uint32_t)::strtoul(ssrcv.c_str(), NULL, 10);
+
+    // Build request for source lookup.
+    SrsRequest req;
+    req.app = app;
+    req.stream = stream;
+    req.vhost = r->host();
+
+    SrsSharedPtr<SrsRtcSource> source = _srs_rtc_sources->fetch(&req);
+    if (!source.get()) {
+        return srs_error_new(ERROR_RTC_SOURCE_NOT_FOUND, "no source for %s/%s", app.c_str(), stream.c_str());
+    }
+
+    // Try to locate a packet by the unified sequence in any player track.
+    // Because we don't have a specific session here, we scan all players tracked in rtc manager.
+    srs_error_t found_err = srs_success;
+    bool sent = false;
+
+    // Helper to emit one RTP packet as binary payload.
+    auto write_rtp = [&](SrsRtpPacket* pkt)->srs_error_t {
+        // Serialize RTP into a temporary buffer.
+        uint64_t nb = pkt->nb_bytes();
+        std::vector<char> tmp; tmp.resize(nb);
+        SrsBuffer buf(tmp.data(), (int)nb);
+        if (srs_success != pkt->encode(&buf)) return srs_error_new(ERROR_RTC_RTP_MUXER, "encode rtp");
+        // Write RTP bytes as application/octet-stream.
+        w->header()->set_content_type("application/octet-stream");
+        w->header()->set_content_length(buf.pos());
+        w->write_header(SRS_CONSTS_HTTP_OK);
+        return w->write(tmp.data(), buf.pos());
+    };
+
+    // Iterate sessions to find cached packet.
+    for (int i = 0; i < (int)_srs_rtc_manager->size() && !sent; i++) {
+        SrsRtcConnection* session = dynamic_cast<SrsRtcConnection*>(_srs_rtc_manager->at(i));
+        if (!session) continue;
+        // Match same stream.
+        if (session->stream_key() != req.get_stream_url()) continue;
+
+        // Walk all players of this session.
+        for (auto pit = session->players_.begin(); pit != session->players_.end() && !sent; ++pit) {
+            SrsRtcPlayStream* player = pit->second;
+            if (!player) continue;
+
+            auto try_tracks = [&](auto& tracks)->srs_error_t {
+                for (auto it = tracks.begin(); it != tracks.end(); ++it) {
+                    SrsRtcSendTrack* track = it->second;
+                    if (!track || !track->get_track_status()) continue;
+                    if (!ssrc || track->has_ssrc(ssrc)) {
+                        SrsRtpPacket* pkt = track->fetch_rtp_packet(unified_seq);
+                        if (!pkt) continue;
+                        srs_error_t r0 = write_rtp(pkt);
+                        if (r0 == srs_success) sent = true;
+                        return r0;
+                    }
+                }
+                return srs_success;
+            };
+
+            if (!kind.size() || kind == "audio") {
+                if ((found_err = try_tracks(player->audio_tracks_)) != srs_success) return found_err;
+                if (sent) break;
+            }
+            if (!kind.size() || kind == "video") {
+                if ((found_err = try_tracks(player->video_tracks_)) != srs_success) return found_err;
+                if (sent) break;
+            }
+        }
+    }
+
+    if (!sent) return srs_error_new(ERROR_RTC_NO_TRACK, "no rtp for seq=%u", unified_seq);
+    return srs_success;
+}
+
 srs_error_t SrsGoApiRtcPlay::serve_http(ISrsHttpResponseWriter* w, ISrsHttpMessage* r, SrsRtcUserConfig* ruc)
 {
     srs_error_t  err = srs_success;
@@ -256,8 +349,8 @@ srs_error_t SrsGoApiRtcPlay::serve_http(ISrsHttpResponseWriter* w, ISrsHttpMessa
     ruc->session_id_ = session->username();
     ruc->token_ = session->token();
 
-    srs_trace("RTC username=%s, dtls=%u, srtp=%u, offer=%dB, answer=%dB", session->username().c_str(),
-        ruc->dtls_, ruc->srtp_, ruc->remote_sdp_str_.length(), local_sdp_escaped.length());
+    srs_trace("RTC username=%s, dtls=%u, srtp=%u, offer=%dB, answer=%dB, unify=%d", session->username().c_str(),
+        ruc->dtls_, ruc->srtp_, ruc->remote_sdp_str_.length(), local_sdp_escaped.length(), ruc->unified_seq_ts_);
     srs_trace("RTC remote offer: %s", srs_string_replace(ruc->remote_sdp_str_.c_str(), "\r\n", "\\r\\n").c_str());
     srs_trace("RTC local answer: %s", local_sdp_escaped.c_str());
 
@@ -708,6 +801,13 @@ srs_error_t SrsGoApiRtcWhip::do_serve_http(ISrsHttpResponseWriter* w, ISrsHttpMe
     ruc->req_->app = app.empty() ? "live" : app;
     ruc->req_->stream = stream.empty() ? "livestream" : stream;
     ruc->req_->param = r->query();
+
+    // Whether to unify RTP seq/timestamp across all players (WHEP), controlled by query parameter.
+    // Example: /rtc/v1/whep/?app=live&stream=livestream&unified_timestamp=1
+    {
+        string v = r->query_get("unified_timestamp");
+        ruc->unified_seq_ts_ = (v == "1" || v == "true" || v == "on");
+    }
 
     ruc->req_->ice_ufrag_ = r->query_get("ice-ufrag");
     ruc->req_->ice_pwd_ = r->query_get("ice-pwd");

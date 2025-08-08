@@ -276,6 +276,7 @@ SrsRtcUserConfig::SrsRtcUserConfig()
     publish_ = false;
     dtls_ = srtp_ = true;
     audio_before_video_ = false;
+    unified_seq_ts_ = false;
 }
 
 SrsRtcUserConfig::~SrsRtcUserConfig()
@@ -490,6 +491,11 @@ srs_error_t SrsRtcServer::listen_api()
         return srs_error_wrap(err, "handle nack");
     }
 #endif
+
+    // Repair single RTP packet by unified sequence number.
+    if ((err = http_api_mux->handle("/rtc/v1/repair/", new SrsGoApiRtcRepair(this))) != srs_success) {
+        return srs_error_wrap(err, "handle repair");
+    }
 
     return err;
 }

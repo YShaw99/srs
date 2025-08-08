@@ -267,6 +267,10 @@ public:
     bool has_stream_desc();
     void set_stream_desc(SrsRtcSourceDescription* stream_desc);
     std::vector<SrsRtcTrackDescription*> get_track_desc(std::string type, std::string media_type);
+public:
+    // For unified seq/ts across players, we need a per-publisher baseline.
+    // Key: publisher SSRC; Value: pair<base_seq, base_ts>; initialized on first access.
+    std::map<uint32_t, std::pair<uint16_t, uint32_t> > unified_bases_;
 // interface ISrsFastTimer
 private:
     srs_error_t on_timer(srs_utime_t interval);
@@ -819,6 +823,13 @@ private:
     bool nack_no_copy_;
     // The pithy print for special stage.
     SrsErrorPithyPrint* nack_epp;
+private:
+    // Whether to use unified seq/timestamp mapping for this track.
+    bool use_unified_seq_ts_;
+    // The publisher SSRC corresponding to this send track.
+    uint32_t publish_ssrc_ = 0;
+    // The source pointer for querying shared bases.
+    SrsRtcSource* source_ = NULL;
 public:
     SrsRtcSendTrack(SrsRtcConnection* session, SrsRtcTrackDescription* track_desc, bool is_audio);
     virtual ~SrsRtcSendTrack();
@@ -832,6 +843,11 @@ public:
     std::string get_track_id();
 protected:
     void rebuild_packet(SrsRtpPacket* pkt);
+public:
+    // Control whether to unify seq/timestamp; default false.
+    void set_unified_mapping(bool v) { use_unified_seq_ts_ = v; }
+    void set_publisher_ssrc(uint32_t ssrc) { publish_ssrc_ = ssrc; }
+    void set_source(SrsRtcSource* s) { source_ = s; }
 public:
     // Note that we can set the pkt to NULL to avoid copy, for example, if the NACK cache the pkt and
     // set to NULL, nack nerver copy it but set the pkt to NULL.
